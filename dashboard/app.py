@@ -273,11 +273,14 @@ def load_stt():
 
 
 def handle(text: str, stt_ms: float | None = None, wav: bytes | None = None) -> None:
+    label_before = st.session_state.agent.label
     result = st.session_state.agent.reply(text)
+    switched = st.session_state.agent.label if st.session_state.agent.label != label_before else None
     turn = {"caller": text, "agent": result.text, "tools": result.tool_calls, "stt_ms": stt_ms,
             "llm_ms": result.llm_ms, "tts_ms": None, "tokens": result.tokens_in + result.tokens_out,
             "cost": result.cost_usd, "error": result.error, "unverified": result.unverified_confirmation,
-            "repairs": getattr(result, "guard_repairs", 0), "guard_issues": getattr(result, "guard_issues", [])}
+            "repairs": getattr(result, "guard_repairs", 0), "guard_issues": getattr(result, "guard_issues", []),
+            "switched_to": switched}
     say(result.text, turn)
     st.session_state.turns.append(turn)
     logger: CallLogger = st.session_state.logger
@@ -383,6 +386,9 @@ def agent_meta(turn: dict) -> str:
         reason = REASONS[lang].get(c["result"].get("reason") or "", "")
         text = labels.get(c["name"], c["name"]) + (f" · {reason}" if reason and not ok else "")
         parts.append(f'<span class="chip{"" if ok else " ko"}">{"✓" if ok else "✕"} {escape(text)}</span>')
+    if turn.get("switched_to"):
+        parts.append(f'<span class="chip guard">{t("Quota épuisé, modèle de secours : ", "Quota used up, backup model: ")}'
+                     f'{escape(turn["switched_to"].replace("openai/", ""))}</span>')
     if turn.get("flagged"):
         parts.append(f'<span class="chip ko">{t("Signalée", "Flagged")}</span>')
     if turn.get("repairs"):

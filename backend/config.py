@@ -37,6 +37,8 @@ class Settings:
     llm_provider: str = os.getenv("LLM_PROVIDER", "auto").strip().lower()
     llm_model: str = os.getenv("LLM_MODEL", "").strip()
     llm_reasoning_effort: str = os.getenv("LLM_REASONING_EFFORT", "low").strip()
+    # Used in order when the current model hits its free quota: "provider:model" or "provider".
+    llm_fallbacks: str = os.getenv("LLM_FALLBACKS", "groq:openai/gpt-oss-20b,gemini").strip()
     openai_model: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     openai_api_key: str | None = os.getenv("OPENAI_API_KEY")
     # USD per million tokens, used only for the cost-per-call metric.
@@ -73,3 +75,22 @@ def resolve_llm(s: Settings = settings) -> dict | None:
             model = s.llm_model or (s.openai_model if name == "openai" else preset["model"])
             return {"provider": name, "base_url": preset["base_url"], "api_key": key, "model": model}
     return None
+
+
+def resolve_llm_chain(s: Settings = settings) -> list[dict]:
+    """The main LLM followed by every fallback that has a key, without duplicates."""
+    first = resolve_llm(s)
+    if first is None:
+        return []
+    chain, seen = [first], {(first["provider"], first["model"])}
+    for entry in filter(None, (e.strip() for e in s.llm_fallbacks.split(","))):
+        name, _, model = entry.partition(":")
+        preset = LLM_PRESETS.get(name)
+        key = os.getenv(preset["key_env"], "").strip() if preset else ""
+        if not key:
+            continue
+        model = model or preset["model"]
+        if (name, model) not in seen:
+            seen.add((name, model))
+            chain.append({"provider": name, "base_url": preset["base_url"], "api_key": key, "model": model})
+    return chain

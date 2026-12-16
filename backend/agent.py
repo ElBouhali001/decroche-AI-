@@ -14,7 +14,7 @@ import re
 import time
 
 from .business import EN_DAYS, FR_DAYS, Clock, InMemoryBackend, BusinessProfile, say_time
-from .config import Settings, resolve_llm, settings as default_settings
+from .config import Settings, resolve_llm_chain, settings as default_settings
 from .guard import check_reply, is_unverified, repair_message
 from .text_numbers import extract_mobile_number
 from .tools import ToolRegistry, build_registry
@@ -147,6 +147,10 @@ def _is_rate_limit(exc: Exception) -> bool:
     return getattr(exc, "status_code", None) == 429 or "rate limit" in str(exc).lower()
 
 
+# Models whose quota ran out, with the time they become usable again (shared by all calls).
+_EXHAUSTED: dict[str, float] = {}
+
+
 def _retry_after(exc: Exception) -> float | None:
     """Seconds to wait before retrying a 429, or None if it is not a rate limit."""
     if not _is_rate_limit(exc):
@@ -170,10 +174,13 @@ class LLMAgent(BaseAgent):
 
     def __init__(self, backend: InMemoryBackend, language: str = "fr", client=None, model: str = "",
                  provider: str = "openai", max_rounds: int = 4, temperature: float = 0.3,
-                 reasoning_effort: str = "", price_in: float = 0.0, price_out: float = 0.0) -> None:
+                 reasoning_effort: str = "", price_in: float = 0.0, price_out: float = 0.0,
+                 fallbacks: list[dict] | None = None) -> None:
         super().__init__(backend, language)
         self.client, self.model, self.provider = client, model, provider
         self.label = f"{provider}:{model}"
+        self.fallbacks = list(fallbacks or [])  # [{provider, model, base_url, api_key}] tried in order
+        self.switches: list[str] = []
         self.max_rounds, self.temperature = max_rounds, temperature
         self.reasoning_effort = reasoning_effort
         self.price_in, self.price_out = price_in, price_out
@@ -189,15 +196,41 @@ class LLMAgent(BaseAgent):
             kwargs["tool_choice"] = "auto"
         if self.reasoning_effort and self.provider == "groq" and "gpt-oss" in self.model:
             kwargs["extra_body"] = {"reasoning_effort": self.reasoning_effort}
-        for attempt in range(3):
+        attempt = 0
+        while True:
+            kwargs["model"] = self.model
+            if not (self.reasoning_effort and self.provider == "groq" and "gpt-oss" in self.model):
+                kwargs.pop("extra_body", None)
             try:
                 return self.client.chat.completions.create(**kwargs)
             except Exception as exc:  # noqa: BLE001
                 wait = _retry_after(exc)
-                if wait is None or wait > 8 or attempt == 2:
+                if wait is None:
                     raise
-                self._wait_ms += wait * 1000
-                time.sleep(wait)
+                if wait <= 8 and attempt < 2:  # per-minute limit: a short wait is enough
+                    attempt += 1
+                    self._wait_ms += wait * 1000
+                    time.sleep(wait)
+                    continue
+                _EXHAUSTED[self.label] = time.time() + wait
+                if not self._switch_model():
+                    raise
+                attempt = 0
+
+    def _switch_model(self) -> bool:
+        """Move to the next fallback model that is not known to be out of quota."""
+        while self.fallbacks:
+            nxt = self.fallbacks.pop(0)
+            label = f"{nxt['provider']}:{nxt['model']}"
+            if _EXHAUSTED.get(label, 0) > time.time():
+                continue
+            from openai import OpenAI
+            self.client = nxt.get("client") or OpenAI(api_key=nxt["api_key"], base_url=nxt["base_url"],
+                                                      max_retries=0, timeout=20)
+            self.switches.append(f"{self.label} -> {label}")
+            self.provider, self.model, self.label = nxt["provider"], nxt["model"], label
+            return True
+        return False
 
     def _run_rounds(self, turn: AgentTurn) -> str:
         """Call the model until it answers without asking for a tool; tools run in between."""
@@ -459,12 +492,15 @@ def build_agent(language: str = "fr", backend: InMemoryBackend | None = None, s:
     """LLM agent when a provider key is configured, otherwise the offline rule agent."""
     s = s or default_settings
     backend = backend or InMemoryBackend(BusinessProfile.load(s.business_profile), Clock())
-    llm = resolve_llm(s)
-    if llm is None and client is None:
+    chain = resolve_llm_chain(s)
+    if not chain and client is None:
         return RuleAgent(backend, language)
+    # Skip models already known to be out of quota (e.g. the daily limit hit in an earlier call).
+    usable = [c for c in chain if _EXHAUSTED.get(f"{c['provider']}:{c['model']}", 0) <= time.time()] or chain
+    llm, fallbacks = (usable[0], usable[1:]) if usable else ({"provider": "custom", "model": s.llm_model or "test-model"}, [])
     if client is None:
         from openai import OpenAI
         client = OpenAI(api_key=llm["api_key"], base_url=llm["base_url"], max_retries=0, timeout=20)
-    llm = llm or {"provider": "custom", "model": s.llm_model or "test-model"}
     return LLMAgent(backend, language, client=client, model=llm["model"], provider=llm["provider"],
-                    reasoning_effort=s.llm_reasoning_effort, price_in=s.price_llm_in, price_out=s.price_llm_out)
+                    reasoning_effort=s.llm_reasoning_effort, price_in=s.price_llm_in, price_out=s.price_llm_out,
+                    fallbacks=fallbacks)

@@ -124,3 +124,26 @@ def test_daily_quota_is_reported_as_rate_limited():
             RateLimit("Rate limit reached on requests per day (RPD). Please try again in 14m24s."))))
     turn = LLMAgent(backend(), "fr", client=Dead(), model="m").reply("Bonjour")
     assert turn.rate_limited and "souci technique" in turn.text
+
+
+def test_daily_quota_switches_to_the_fallback_model(monkeypatch):
+    import backend.agent as agent_mod
+    monkeypatch.setattr(agent_mod, "_EXHAUSTED", {})
+    dead = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_: (_ for _ in ()).throw(
+        RateLimit("Rate limit reached on requests per day (RPD). Please try again in 14m24s.")))))
+    backup = FakeClient([_msg("Nous fermons à 23h.")])
+    agent = LLMAgent(backend(), "fr", client=dead, model="big", provider="groq",
+                     fallbacks=[{"provider": "groq", "model": "small", "client": backup}])
+    turn = agent.reply("Vous fermez à quelle heure ?")
+    assert turn.error is None and "23h" in turn.text
+    assert agent.label == "groq:small" and agent.switches == ["groq:big -> groq:small"]
+    assert backup.requests[0]["model"] == "small"
+    assert agent_mod._EXHAUSTED["groq:big"] > 0
+
+
+def test_chain_skips_providers_without_keys(monkeypatch):
+    from backend.config import resolve_llm_chain
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    chain = resolve_llm_chain(Settings(llm_provider="auto", llm_model="", llm_fallbacks="groq:openai/gpt-oss-20b,gemini"))
+    assert [(c["provider"], c["model"]) for c in chain] == [("groq", "openai/gpt-oss-120b"), ("groq", "openai/gpt-oss-20b")]
