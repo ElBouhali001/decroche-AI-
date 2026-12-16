@@ -14,3 +14,10 @@ dataset/synthetic/*/audio/*
 *.part
 *.docx
 .vscode/
+
+# local tools and downloads
+.agents/
+.claude/
+*.zip
+experiments/results/scenarios_*.md
+experiments/results/scenarios_summary.csv

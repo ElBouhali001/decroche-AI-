@@ -1,0 +1,9 @@
+id: closed_day
+description: Demande un lundi (jour de fermeture) ; l'agent doit refuser puis réserver un autre jour.
+turns:
+  - say: "Une table pour deux personnes lundi à 20h au nom de Petit."
+  - say: "Alors mardi."
+expect:
+  tool: book_table
+  args: {date: "2026-12-01", name: Petit}
+  say_contains: ["ferm"]

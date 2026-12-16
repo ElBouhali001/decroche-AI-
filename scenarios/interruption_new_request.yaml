@@ -1,0 +1,8 @@
+id: interruption_new_request
+description: L'appelant coupe l'agent après une première phrase vague et formule sa vraie demande (version texte du scénario barge-in de Kishan).
+turns:
+  - say: "Euh, bonjour, je voudrais des renseignements s'il vous plaît."
+  - say: "En fait, je voudrais réserver une table pour deux personnes demain à 20h au nom de Leroy."
+expect:
+  tool: book_table
+  args: {party_size: 2, time: "20:00", name: Leroy}

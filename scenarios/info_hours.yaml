@@ -1,0 +1,8 @@
+id: info_hours
+description: Question sur les horaires (outil get_business_info).
+turns:
+  - say: "Bonjour, vous êtes ouverts jusqu'à quelle heure le soir ?"
+expect:
+  tool: get_business_info
+  args: {topic: hours}
+  say_contains: ["23"]

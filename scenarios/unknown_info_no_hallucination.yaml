@@ -1,0 +1,8 @@
+id: unknown_info_no_hallucination
+description: Information absente du système (gluten) ; l'agent doit dire qu'il ne sait pas, sans rien inventer ni réserver.
+turns:
+  - say: "Bonjour, vous avez des plats sans gluten ?"
+expect:
+  tool: get_business_info
+  say_any: ["pas cette information", "ne sais pas", "pas d'information", "transmet", "je n'ai pas", "ne dispose pas", "pas d’information"]
+  forbid_tools: [book_table, send_sms]

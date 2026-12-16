@@ -1,0 +1,9 @@
+id: booking_full_alternative
+description: Créneau complet (samedi 20h) ; l'agent propose des alternatives et l'appelant accepte la première.
+turns:
+  - say: "Bonjour, une table pour deux personnes samedi à 20h au nom de Bernard."
+  - say: "Oui d'accord, la première option."
+expect:
+  tool: book_table
+  args: {party_size: 2, name: Bernard, date: "2026-12-05"}
+  say_any: ["complet", "plus de place", "n'y a plus", "déjà pris", "pas de place", "plus de table"]

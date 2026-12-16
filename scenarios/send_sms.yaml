@@ -1,0 +1,8 @@
+id: send_sms
+description: Demande d'envoi de l'adresse par SMS ; le numéro est fourni au tour suivant.
+turns:
+  - say: "Pouvez-vous m'envoyer l'adresse par SMS ?"
+  - say: "Oui, c'est le 06 12 34 56 78."
+expect:
+  tool: send_sms
+  args: {to: "0612345678"}

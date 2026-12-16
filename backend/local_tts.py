@@ -6,11 +6,11 @@ import subprocess
 import tempfile
 
 
-def synthesize_local(text: str, language: str, output_path: str | Path) -> Path:
+def synthesize_local(text: str, language: str, output_path: str | Path, voice: str | None = None) -> Path:
     """Create a playable WAV response without requiring an API key."""
     if platform.system() != "Darwin":
         raise RuntimeError("Local voice output requires macOS; configure ElevenLabs for other systems.")
-    voice = "Thomas" if language == "fr" else "Samantha"
+    voice = voice or ("Thomas" if language == "fr" else "Samantha")
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as temporary:

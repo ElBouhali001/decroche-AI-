@@ -12,6 +12,7 @@ uvicorn>=0.34,<1
 python-multipart>=0.0.20,<1
 openai>=1.60,<2
 elevenlabs>=1.50,<2
+edge-tts>=7,<8
 pytest>=8,<9
 PyYAML>=6,<7
 streamlit>=1.40,<2

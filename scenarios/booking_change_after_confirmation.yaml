@@ -1,0 +1,9 @@
+id: booking_change_after_confirmation
+description: Réservation confirmée, puis l'appelant change l'heure ; l'ancienne réservation doit être annulée.
+turns:
+  - say: "Bonjour, une table pour deux personnes demain à 20h au nom de Garnier."
+  - say: "Ah pardon, finalement plutôt 21h, c'est possible ?"
+expect:
+  tool: book_table
+  args: {party_size: 2, time: "21:00", name: Garnier}
+  final_bookings: 1

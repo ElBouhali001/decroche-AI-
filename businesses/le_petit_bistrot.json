@@ -1,0 +1,27 @@
+{
+  "name": "Le Petit Bistrot",
+  "kind": "restaurant",
+  "address": "12 rue des Lilas, 75011 Paris",
+  "slots": ["12:00", "12:30", "13:00", "13:30", "14:00",
+            "19:00", "19:30", "20:00", "20:30", "21:00", "21:30", "22:00", "22:30"],
+  "closed_days": [0],
+  "seats_per_slot": 20,
+  "max_party": 12,
+  "full_slots": [[5, "20:00"]],
+  "info": {
+    "hours": "Nous sommes ouverts du mardi au dimanche, de 12h à 14h30 et de 19h à 23h. Nous sommes fermés le lundi.",
+    "address": "Nous sommes au 12 rue des Lilas, dans le 11e arrondissement de Paris, à deux minutes du métro Voltaire.",
+    "parking": "Il n'y a pas de parking, mais un parking public se trouve à deux cents mètres.",
+    "menu": "Notre carte propose une cuisine française de saison, avec un menu du jour à dix-huit euros le midi.",
+    "vegetarian": "Oui, nous avons trois plats végétariens à la carte.",
+    "groups": "Nous accueillons les groupes jusqu'à douze personnes. Au-delà, il faut voir directement avec le restaurant."
+  },
+  "info_en": {
+    "hours": "We are open Tuesday to Sunday, from noon to 2:30 pm and from 7 to 11 pm. We are closed on Mondays.",
+    "address": "We are at 12 rue des Lilas, in the 11th arrondissement of Paris, two minutes from Voltaire metro station.",
+    "parking": "There is no parking on site, but there is a public car park two hundred metres away.",
+    "menu": "We serve seasonal French cuisine, with an eighteen-euro set menu at lunch.",
+    "vegetarian": "Yes, we have three vegetarian dishes on the menu.",
+    "groups": "We welcome groups of up to twelve people. For larger groups, please contact the restaurant directly."
+  }
+}

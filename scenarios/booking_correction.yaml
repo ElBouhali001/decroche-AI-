@@ -1,0 +1,10 @@
+id: booking_correction
+description: L'appelant corrige l'heure puis le nombre de personnes avant de donner son nom (la dernière valeur fait foi).
+turns:
+  - say: "Je voudrais une table pour deux personnes demain à 20h."
+  - say: "Non plutôt 19h30, et finalement nous serons trois."
+  - say: "C'est Martin."
+expect:
+  tool: book_table
+  args: {party_size: 3, time: "19:30", name: Martin}
+  final_bookings: 1
