@@ -1,0 +1,15 @@
+# Force the light theme: the dashboard's colours are designed for it, and a browser in
+# dark mode would otherwise switch Streamlit to dark and make the text unreadable.
+[theme]
+base = "light"
+primaryColor = "#087e78"
+backgroundColor = "#f4f7f8"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#17272b"
+font = "sans serif"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
