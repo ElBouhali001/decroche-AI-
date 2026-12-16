@@ -126,9 +126,9 @@ def test_daily_quota_is_reported_as_rate_limited():
     assert turn.rate_limited and "souci technique" in turn.text
 
 
-def test_daily_quota_switches_to_the_fallback_model(monkeypatch):
+def test_daily_quota_switches_to_the_fallback_model(monkeypatch, tmp_path):
     import backend.agent as agent_mod
-    monkeypatch.setattr(agent_mod, "_EXHAUSTED", {})
+    monkeypatch.setattr(agent_mod, "_EXHAUSTED", agent_mod.QuotaMemory(tmp_path / "quota.json"))
     dead = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_: (_ for _ in ()).throw(
         RateLimit("Rate limit reached on requests per day (RPD). Please try again in 14m24s.")))))
     backup = FakeClient([_msg("Nous fermons à 23h.")])
@@ -147,3 +147,20 @@ def test_chain_skips_providers_without_keys(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     chain = resolve_llm_chain(Settings(llm_provider="auto", llm_model="", llm_fallbacks="groq:openai/gpt-oss-20b,gemini"))
     assert [(c["provider"], c["model"]) for c in chain] == [("groq", "openai/gpt-oss-120b"), ("groq", "openai/gpt-oss-20b")]
+
+
+def test_quota_memory_survives_a_restart(tmp_path):
+    import time as _t
+    from backend.agent import QuotaMemory
+    path = tmp_path / "quota.json"
+    first = QuotaMemory(path)
+    first["groq:openai/gpt-oss-120b"] = _t.time() + 600
+    first["groq:old"] = _t.time() - 1  # already expired: not kept
+    again = QuotaMemory(path)  # a new process reading the same file
+    assert again.blocked("groq:openai/gpt-oss-120b") > 500 and not again.blocked("groq:old")
+
+
+def test_max_tokens_is_passed_to_the_model():
+    client = FakeClient([_msg("Bonjour !")])
+    LLMAgent(backend(), "fr", client=client, model="m", max_tokens=180).reply("Bonjour")
+    assert client.requests[0]["max_tokens"] == 180

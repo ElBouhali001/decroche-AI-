@@ -39,6 +39,9 @@ class Settings:
     llm_reasoning_effort: str = os.getenv("LLM_REASONING_EFFORT", "low").strip()
     # Used in order when the current model hits its free quota: "provider:model" or "provider".
     llm_fallbacks: str = os.getenv("LLM_FALLBACKS", "groq:openai/gpt-oss-20b,gemini").strip()
+    # Cap per model call. gpt-oss counts its hidden reasoning in this budget, so going much
+    # lower than ~200 risks an empty reply; brevity itself comes from the prompt.
+    llm_max_tokens: int = int(os.getenv("LLM_MAX_TOKENS", "250"))
     openai_model: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     openai_api_key: str | None = os.getenv("OPENAI_API_KEY")
     # USD per million tokens, used only for the cost-per-call metric.

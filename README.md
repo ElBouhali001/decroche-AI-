@@ -85,3 +85,10 @@ the same code.
 `backend/support.py`, `backend/reservation.py`, `backend/llm.py` and `backend/main.py`
 are the earlier telecom-support prototype. The dashboard no longer uses them; they are
 kept with their tests for reference.
+
+## Before a demo
+
+See `DEMO.md`: rehearse on the backup model, run `python -m evaluation.preflight --ping`, and keep a
+recorded call as a backup. The agent remembers which models are out of quota in `logs/quota.json`,
+switches to the next free model automatically, and plays a short waiting phrase while it thinks
+(Réglages in the top bar).

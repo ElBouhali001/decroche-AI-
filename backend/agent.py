@@ -10,11 +10,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 import json
+from pathlib import Path
 import re
 import time
 
 from .business import EN_DAYS, FR_DAYS, Clock, InMemoryBackend, BusinessProfile, say_time
-from .config import Settings, resolve_llm_chain, settings as default_settings
+from .config import ROOT, Settings, resolve_llm_chain, settings as default_settings
 from .guard import check_reply, is_unverified, repair_message
 from .text_numbers import extract_mobile_number
 from .tools import ToolRegistry, build_registry
@@ -147,8 +148,39 @@ def _is_rate_limit(exc: Exception) -> bool:
     return getattr(exc, "status_code", None) == 429 or "rate limit" in str(exc).lower()
 
 
-# Models whose quota ran out, with the time they become usable again (shared by all calls).
-_EXHAUSTED: dict[str, float] = {}
+class QuotaMemory(dict):
+    """Models whose quota ran out -> time (epoch s) they become usable again.
+
+    Saved to logs/quota.json so a restart of the app does not forget that a model is out
+    of quota and hit the same 429 errors again in front of an audience.
+    """
+
+    def __init__(self, path: Path | None) -> None:
+        super().__init__()
+        self.path = path
+        if path and path.exists():
+            try:
+                now = time.time()
+                self.update({k: float(v) for k, v in json.loads(path.read_text()).items() if float(v) > now})
+            except (ValueError, OSError):
+                pass
+
+    def __setitem__(self, label: str, until: float) -> None:
+        super().__setitem__(label, until)
+        if self.path:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                now = time.time()
+                self.path.write_text(json.dumps({k: v for k, v in self.items() if v > now}, indent=1))
+            except OSError:
+                pass
+
+    def blocked(self, label: str) -> float:
+        """Seconds until `label` is usable again (0 if usable now)."""
+        return max(0.0, self.get(label, 0.0) - time.time())
+
+
+_EXHAUSTED = QuotaMemory(ROOT / "logs" / "quota.json")
 
 
 def _retry_after(exc: Exception) -> float | None:
@@ -175,10 +207,11 @@ class LLMAgent(BaseAgent):
     def __init__(self, backend: InMemoryBackend, language: str = "fr", client=None, model: str = "",
                  provider: str = "openai", max_rounds: int = 4, temperature: float = 0.3,
                  reasoning_effort: str = "", price_in: float = 0.0, price_out: float = 0.0,
-                 fallbacks: list[dict] | None = None) -> None:
+                 fallbacks: list[dict] | None = None, max_tokens: int = 250) -> None:
         super().__init__(backend, language)
         self.client, self.model, self.provider = client, model, provider
         self.label = f"{provider}:{model}"
+        self.max_tokens = max_tokens
         self.fallbacks = list(fallbacks or [])  # [{provider, model, base_url, api_key}] tried in order
         self.switches: list[str] = []
         self.max_rounds, self.temperature = max_rounds, temperature
@@ -190,7 +223,7 @@ class LLMAgent(BaseAgent):
 
     def _create(self, use_tools: bool):
         kwargs = {"model": self.model, "messages": self.messages, "temperature": self.temperature,
-                  "max_tokens": 400}
+                  "max_tokens": self.max_tokens}
         if use_tools:
             kwargs["tools"] = self.tools.openai_schemas()
             kwargs["tool_choice"] = "auto"
@@ -222,7 +255,7 @@ class LLMAgent(BaseAgent):
         while self.fallbacks:
             nxt = self.fallbacks.pop(0)
             label = f"{nxt['provider']}:{nxt['model']}"
-            if _EXHAUSTED.get(label, 0) > time.time():
+            if _EXHAUSTED.blocked(label):
                 continue
             from openai import OpenAI
             self.client = nxt.get("client") or OpenAI(api_key=nxt["api_key"], base_url=nxt["base_url"],
@@ -496,11 +529,11 @@ def build_agent(language: str = "fr", backend: InMemoryBackend | None = None, s:
     if not chain and client is None:
         return RuleAgent(backend, language)
     # Skip models already known to be out of quota (e.g. the daily limit hit in an earlier call).
-    usable = [c for c in chain if _EXHAUSTED.get(f"{c['provider']}:{c['model']}", 0) <= time.time()] or chain
+    usable = [c for c in chain if not _EXHAUSTED.blocked(f"{c['provider']}:{c['model']}")] or chain
     llm, fallbacks = (usable[0], usable[1:]) if usable else ({"provider": "custom", "model": s.llm_model or "test-model"}, [])
     if client is None:
         from openai import OpenAI
         client = OpenAI(api_key=llm["api_key"], base_url=llm["base_url"], max_retries=0, timeout=20)
     return LLMAgent(backend, language, client=client, model=llm["model"], provider=llm["provider"],
                     reasoning_effort=s.llm_reasoning_effort, price_in=s.price_llm_in, price_out=s.price_llm_out,
-                    fallbacks=fallbacks)
+                    fallbacks=fallbacks, max_tokens=s.llm_max_tokens)

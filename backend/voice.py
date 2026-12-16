@@ -145,3 +145,5 @@ def warm_up(phrases: list[str], language: str, s: Settings | None = None, voice:
             speak(phrase, language, CACHE_DIR / "warmup", s, voice).path.unlink(missing_ok=True)
         except RuntimeError:
             return
+        except OSError:
+            continue

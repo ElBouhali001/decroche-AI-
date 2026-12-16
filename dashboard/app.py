@@ -21,12 +21,18 @@ from backend.agent import LLMAgent, build_agent  # noqa: E402
 from backend.business import say_time  # noqa: E402
 from backend.config import settings  # noqa: E402
 from backend.call_log import CallLogger  # noqa: E402
-from backend.voice import EDGE_VOICES, speak  # noqa: E402
+from backend.voice import EDGE_VOICES, speak, warm_up  # noqa: E402
 
 STT_PROMPT = {
     "fr": ("Appel au restaurant Le Petit Bistrot. Je voudrais réserver une table pour deux personnes "
            "demain à 20h, au nom de Dupont. Mon numéro est le 06 12 34 56 78."),
     "en": "Call to Le Petit Bistrot restaurant. I'd like a table for two tomorrow at 8 pm, under the name Smith.",
+}
+# Short phrases played the moment a turn starts, so the caller never hears dead air while
+# speech recognition and the LLM work. Pre-generated once, then served from the voice cache.
+FILLERS = {
+    "fr": ["Je regarde ça.", "Un petit instant.", "Je vérifie tout de suite."],
+    "en": ["Let me check.", "One moment.", "Just a second."],
 }
 TOOL_LABELS = {
     "fr": {"check_availability": "Disponibilité", "book_table": "Réservation", "cancel_booking": "Annulation",
@@ -162,6 +168,7 @@ header[data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecor
 .st-key-reply audio { width:100%; height:38px; }
 .st-key-reply { padding:0 20px 12px; }
 .st-key-flag { padding:0 20px 8px; }
+.st-key-filler { height:0; overflow:hidden; margin:0 !important; padding:0 !important; }
 .st-key-flag [data-testid="stPopover"] button { min-height:32px; font-size:12px; color:var(--muted); background:transparent;
   border:1px solid var(--line); border-radius:999px; }
 .hint { font-size:11px; color:var(--faint); margin:2px 2px 8px; }
@@ -217,6 +224,8 @@ if "lang" not in st.session_state:
     st.session_state.lang = "fr"
 st.session_state.setdefault("voice_name", {"fr": "Denise", "en": "Sonia"})
 st.session_state.setdefault("save_audio", False)
+st.session_state.setdefault("filler_on", True)
+st.session_state.setdefault("filler_index", 0)
 lang = st.session_state.lang
 FR = lang == "fr"
 
@@ -244,6 +253,26 @@ def new_call() -> None:
                             last_audio_hash=None, reply_audio=None, reply_format=None, voice_note=None,
                             voice_engine=None, autoplay=False, started_at=time.time())
     say(agent.greeting(), turn=None)
+    if st.session_state.filler_on:
+        warm_up(FILLERS[st.session_state.lang], st.session_state.lang, voice=current_voice())
+
+
+def play_filler() -> None:
+    """Start a short waiting phrase right away; the real reply replaces it on the next rerun."""
+    if not st.session_state.filler_on:
+        return
+    phrases = FILLERS[st.session_state.lang]
+    phrase = phrases[st.session_state.filler_index % len(phrases)]
+    st.session_state.filler_index += 1
+    try:
+        result = speak(phrase, st.session_state.lang, ROOT / "output" / f"filler_{int(time.time() * 1000)}",
+                       voice=current_voice())
+    except RuntimeError:
+        return
+    with st.container(key="filler"):
+        st.audio(result.path.read_bytes(), format="audio/mpeg" if result.path.suffix == ".mp3" else "audio/wav",
+                 autoplay=True)
+    result.path.unlink(missing_ok=True)
 
 
 def say(text: str, turn: dict | None) -> None:
@@ -324,6 +353,10 @@ with st.container(key="topbar"):
                 st.session_state.voice_name[lang] = chosen
                 say(st.session_state.agent.greeting(), turn=None)
                 st.rerun()
+            st.toggle(t("Phrase d'attente pendant que l'agent réfléchit", "Waiting phrase while the agent thinks"),
+                      key="filler_on",
+                      help=t("Joue « Je regarde ça… » dès que vous avez parlé, pour éviter le silence.",
+                             "Plays “Let me check…” as soon as you have spoken, to avoid silence."))
             st.toggle(t("Enregistrer l'audio de l'appelant", "Save the caller's audio"), key="save_audio",
                       help=t("Garde vos enregistrements dans logs/audio pour entraîner la reconnaissance vocale. "
                              "Uniquement avec l'accord de la personne qui parle.",
@@ -456,6 +489,7 @@ with left:
                     fh.write(data)
                     path = Path(fh.name)
                 try:
+                    play_filler()
                     with st.spinner(t("Je vous écoute…", "Listening…")):
                         started = time.perf_counter()
                         transcription = load_stt().transcribe(
@@ -470,6 +504,7 @@ with left:
                 finally:
                     path.unlink(missing_ok=True)
         if sent and typed.strip():
+            play_filler()
             with st.spinner(t("L’agent réfléchit…", "The agent is thinking…")):
                 handle(typed.strip())
             st.rerun()
