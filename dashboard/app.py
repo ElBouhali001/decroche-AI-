@@ -20,7 +20,8 @@ sys.path.insert(0, str(ROOT))
 from backend.agent import LLMAgent, build_agent  # noqa: E402
 from backend.business import say_time  # noqa: E402
 from backend.config import settings  # noqa: E402
-from backend.voice import speak  # noqa: E402
+from backend.call_log import CallLogger  # noqa: E402
+from backend.voice import EDGE_VOICES, speak  # noqa: E402
 
 STT_PROMPT = {
     "fr": ("Appel au restaurant Le Petit Bistrot. Je voudrais réserver une table pour deux personnes "
@@ -65,7 +66,9 @@ CSS = """
   --caller:#5263a1; --caller-soft:#f3f4fc; --ok:#17a779; --warn:#c2410c; --amber:#e9a23b;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, "Segoe UI", sans-serif;
 }
-html, body, .stApp, [class*="st-"] { font-family: var(--font); }
+html, body, .stApp, .stApp p, .stApp span, .stApp div, .stApp button, .stApp input, .stApp label { font-family: var(--font); }
+.stApp [data-testid="stIconMaterial"], .stApp span[class*="material-symbols"] {
+  font-family: "Material Symbols Rounded" !important; }
 .stApp { background: var(--bg); color: var(--ink); }
 header[data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecoration"],
 [data-testid="stSidebarCollapsedControl"], footer, #MainMenu { display:none !important; }
@@ -158,6 +161,9 @@ header[data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecor
 .st-key-composer [data-testid="stForm"] { border:0; padding:0; }
 .st-key-reply audio { width:100%; height:38px; }
 .st-key-reply { padding:0 20px 12px; }
+.st-key-flag { padding:0 20px 8px; }
+.st-key-flag [data-testid="stPopover"] button { min-height:32px; font-size:12px; color:var(--muted); background:transparent;
+  border:1px solid var(--line); border-radius:999px; }
 .hint { font-size:11px; color:var(--faint); margin:2px 2px 8px; }
 
 /* ---- booking ticket ---- */
@@ -209,6 +215,8 @@ st.markdown(CSS, unsafe_allow_html=True)
 
 if "lang" not in st.session_state:
     st.session_state.lang = "fr"
+st.session_state.setdefault("voice_name", {"fr": "Denise", "en": "Sonia"})
+st.session_state.setdefault("save_audio", False)
 lang = st.session_state.lang
 FR = lang == "fr"
 
@@ -225,18 +233,23 @@ def secs(ms: float | None) -> str:
 
 
 # ------------------------------------------------------------------------------------ call state
+def current_voice() -> str:
+    return st.session_state.voice_name.get(st.session_state.lang, "")
+
+
 def new_call() -> None:
     agent = build_agent(st.session_state.lang)
-    st.session_state.update(agent=agent, call_lang=st.session_state.lang, turns=[], last_audio_hash=None,
-                            reply_audio=None, reply_format=None, voice_note=None, voice_engine=None,
-                            autoplay=False, started_at=time.time())
+    logger = CallLogger(st.session_state.lang, agent.label, current_voice(), agent.backend.profile.name)
+    st.session_state.update(agent=agent, logger=logger, call_lang=st.session_state.lang, turns=[],
+                            last_audio_hash=None, reply_audio=None, reply_format=None, voice_note=None,
+                            voice_engine=None, autoplay=False, started_at=time.time())
     say(agent.greeting(), turn=None)
 
 
 def say(text: str, turn: dict | None) -> None:
     out = ROOT / "output" / f"reply_{int(time.time() * 1000)}"
     try:
-        result = speak(text, st.session_state.lang, out)
+        result = speak(text, st.session_state.lang, out, voice=current_voice())
         st.session_state.reply_audio = result.path.read_bytes()
         st.session_state.reply_format = "mpeg" if result.path.suffix == ".mp3" else "wav"
         st.session_state.voice_engine = f"{result.engine} · {result.voice}"
@@ -244,6 +257,7 @@ def say(text: str, turn: dict | None) -> None:
         st.session_state.autoplay = True
         if turn is not None:
             turn["tts_ms"] = result.ms
+            turn["voice_cached"] = result.cached
         result.path.unlink(missing_ok=True)
     except RuntimeError as error:
         st.session_state.reply_audio = None
@@ -258,14 +272,18 @@ def load_stt():
                         compute_type=settings.whisper_compute_type)
 
 
-def handle(text: str, stt_ms: float | None = None) -> None:
+def handle(text: str, stt_ms: float | None = None, wav: bytes | None = None) -> None:
     result = st.session_state.agent.reply(text)
     turn = {"caller": text, "agent": result.text, "tools": result.tool_calls, "stt_ms": stt_ms,
             "llm_ms": result.llm_ms, "tts_ms": None, "tokens": result.tokens_in + result.tokens_out,
             "cost": result.cost_usd, "error": result.error, "unverified": result.unverified_confirmation,
-            "repairs": getattr(result, "guard_repairs", 0)}
+            "repairs": getattr(result, "guard_repairs", 0), "guard_issues": getattr(result, "guard_issues", [])}
     say(result.text, turn)
     st.session_state.turns.append(turn)
+    logger: CallLogger = st.session_state.logger
+    index = logger.log_turn(turn, "mic" if wav else "typed")
+    if wav and st.session_state.save_audio:
+        logger.save_audio(index, wav, text)
 
 
 if "agent" not in st.session_state or st.session_state.get("call_lang") != lang:
@@ -279,7 +297,7 @@ last = turns[-1] if turns else None
 
 # ------------------------------------------------------------------------------------ top bar
 with st.container(key="topbar"):
-    c_brand, c_status, c_lang, c_new = st.columns([3.2, 2.6, 1.7, 1.2], vertical_alignment="center")
+    c_brand, c_status, c_settings, c_lang, c_new = st.columns([3, 2.4, 1.2, 1.5, 1.3], vertical_alignment="center")
     with c_brand:
         st.markdown(
             '<div class="brand"><div class="brand-mark">D.</div><div>'
@@ -291,6 +309,24 @@ with st.container(key="topbar"):
         st.markdown(f'<div style="display:flex;justify-content:flex-end"><span class="pill">'
                     f'<span class="dot {"live" if is_llm else "offline"}"></span>{escape(label)}</span></div>',
                     unsafe_allow_html=True)
+    with c_settings:
+        with st.popover(t("Réglages", "Settings"), use_container_width=True):
+            names = list(EDGE_VOICES[lang])
+            chosen = st.selectbox(t("Voix de l'agent", "Agent voice"), names,
+                                  index=names.index(current_voice()) if current_voice() in names else 0,
+                                  help=t("Voix neuronales gratuites de Microsoft. Les voix « multilingues » "
+                                         "(Vivienne, Rémy) sont plus expressives.",
+                                         "Free Microsoft neural voices. The multilingual ones are more expressive."))
+            if chosen != current_voice():
+                st.session_state.voice_name[lang] = chosen
+                say(st.session_state.agent.greeting(), turn=None)
+                st.rerun()
+            st.toggle(t("Enregistrer l'audio de l'appelant", "Save the caller's audio"), key="save_audio",
+                      help=t("Garde vos enregistrements dans logs/audio pour entraîner la reconnaissance vocale. "
+                             "Uniquement avec l'accord de la personne qui parle.",
+                             "Keeps recordings in logs/audio to train speech recognition. "
+                             "Only with the speaker's consent."))
+            st.caption(t("Journal de l'appel : ", "Call log: ") + f"logs/calls/{st.session_state.logger.call_id}.jsonl")
     with c_lang:
         choice = st.segmented_control(t("Langue", "Language"), ["FR", "EN"], default="FR" if FR else "EN",
                                       label_visibility="collapsed", key="lang_choice")
@@ -347,6 +383,8 @@ def agent_meta(turn: dict) -> str:
         reason = REASONS[lang].get(c["result"].get("reason") or "", "")
         text = labels.get(c["name"], c["name"]) + (f" · {reason}" if reason and not ok else "")
         parts.append(f'<span class="chip{"" if ok else " ko"}">{"✓" if ok else "✕"} {escape(text)}</span>')
+    if turn.get("flagged"):
+        parts.append(f'<span class="chip ko">{t("Signalée", "Flagged")}</span>')
     if turn.get("repairs"):
         parts.append(f'<span class="chip guard">{t("Réponse vérifiée et corrigée", "Reply checked and corrected")}</span>')
     if turn.get("unverified"):
@@ -372,6 +410,20 @@ with left:
                 bubbles.append(f'<div class="meta"><span class="chip ko">{escape(turn["error"][:140])}</span></div>')
         st.markdown('<div class="transcript">' + "".join(bubbles) + "</div>", unsafe_allow_html=True)
 
+        if turns:
+            with st.container(key="flag"):
+                last_turn = turns[-1]
+                if last_turn.get("flagged"):
+                    st.caption(t("Dernière réponse signalée : brouillon de scénario dans ", "Last reply flagged: draft scenario in ")
+                               + last_turn["flagged"])
+                else:
+                    with st.popover(t("👎 Mauvaise réponse ?", "👎 Wrong answer?")):
+                        comment = st.text_input(t("Qu'est-ce qui n'allait pas ?", "What was wrong?"),
+                                                placeholder=t("Ex. : a réservé le mauvais jour", "e.g. booked the wrong day"))
+                        if st.button(t("Signaler", "Flag it"), type="primary"):
+                            path = st.session_state.logger.flag(len(turns), comment)
+                            last_turn["flagged"] = str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
+                            st.rerun()
         if st.session_state.reply_audio:
             with st.container(key="reply"):
                 st.audio(st.session_state.reply_audio, format=f"audio/{st.session_state.reply_format}",
@@ -405,7 +457,7 @@ with left:
                             vad_threshold=settings.whisper_vad_threshold)
                         stt_ms = (time.perf_counter() - started) * 1000
                     with st.spinner(t("L’agent réfléchit…", "The agent is thinking…")):
-                        handle(transcription.text, stt_ms)
+                        handle(transcription.text, stt_ms, wav=data)
                     st.rerun()
                 except RuntimeError as error:
                     st.error(str(error))

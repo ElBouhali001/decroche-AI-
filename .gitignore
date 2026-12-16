@@ -21,3 +21,6 @@ dataset/synthetic/*/audio/*
 *.zip
 experiments/results/scenarios_*.md
 experiments/results/scenarios_summary.csv
+
+# local call logs, flagged answers and recordings (personal data)
+logs/

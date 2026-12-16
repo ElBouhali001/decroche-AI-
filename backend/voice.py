@@ -10,12 +10,25 @@ Order in auto mode:
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import hashlib
 from pathlib import Path
 import platform
+import shutil
 import time
 
-from .config import Settings, settings as default_settings
+from .config import ROOT, Settings, settings as default_settings
+from .speech_text import to_speech
+
+CACHE_DIR = ROOT / "output" / "tts_cache"
+
+# Free Microsoft neural voices worth comparing. The "Multilingual" ones are newer and more expressive.
+EDGE_VOICES = {
+    "fr": {"Denise": "fr-FR-DeniseNeural", "Vivienne": "fr-FR-VivienneMultilingualNeural",
+           "Rémy": "fr-FR-RemyMultilingualNeural", "Henri": "fr-FR-HenriNeural"},
+    "en": {"Sonia": "en-GB-SoniaNeural", "Ava": "en-US-AvaMultilingualNeural",
+           "Andrew": "en-US-AndrewMultilingualNeural", "Ryan": "en-GB-RyanNeural"},
+}
 
 
 @dataclass
@@ -25,6 +38,7 @@ class VoiceResult:
     voice: str
     ms: float
     fallback_reason: str | None = None
+    cached: bool = False
 
 
 def _elevenlabs(text: str, language: str, out: Path, s: Settings) -> tuple[Path, str]:
@@ -80,17 +94,54 @@ def engine_order(s: Settings) -> list[str]:
     return order + ["edge", "macos"]
 
 
-def speak(text: str, language: str, output_path: str | Path, s: Settings | None = None) -> VoiceResult:
-    """Synthesize `text`; falls back to the next engine if one fails. Raises if all fail."""
-    s = s or default_settings
+def with_voice(s: Settings, language: str, voice: str | None) -> Settings:
+    """Settings with the edge-tts voice for `language` replaced (voice = full id or a name from EDGE_VOICES)."""
+    if not voice:
+        return s
+    voice = EDGE_VOICES.get(language, {}).get(voice, voice)
+    return replace(s, **{"edge_fr_voice" if language == "fr" else "edge_en_voice": voice})
+
+
+def speak(text: str, language: str, output_path: str | Path, s: Settings | None = None,
+          voice: str | None = None, use_cache: bool = True) -> VoiceResult:
+    """Synthesize `text` (cleaned for speech); falls back to the next engine if one fails.
+
+    Audio is cached by (engine choice, voice, rate, text): repeated phrases such as the
+    greeting play instantly instead of waiting for synthesis again.
+    """
+    s = with_voice(s or default_settings, language, voice)
+    spoken = to_speech(text, language)
     out = Path(output_path)
     errors: list[str] = []
     for name in engine_order(s):
         started = time.perf_counter()
+        voice_id = {"edge": s.edge_fr_voice if language == "fr" else s.edge_en_voice,
+                    "macos": s.macos_fr_voice, "elevenlabs": s.elevenlabs_fr_voice_id}.get(name, "")
+        key = hashlib.sha1(f"{name}|{voice_id}|{s.edge_rate}|{language}|{spoken}".encode()).hexdigest()[:20]
+        hits = list(CACHE_DIR.glob(f"{key}.*")) if use_cache else []
+        if hits:
+            target = out.with_suffix(hits[0].suffix)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(hits[0], target)
+            return VoiceResult(target, name, voice_id, (time.perf_counter() - started) * 1000,
+                               "; ".join(errors) or None, cached=True)
         try:
-            path, voice = ENGINES[name](text, language, out, s)
-            return VoiceResult(path, name, voice, (time.perf_counter() - started) * 1000,
-                               "; ".join(errors) or None)
+            path, used_voice = ENGINES[name](spoken, language, out, s)
         except Exception as exc:  # noqa: BLE001 - try the next engine
             errors.append(f"{name}: {exc}")
+            continue
+        if use_cache:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, CACHE_DIR / f"{key}{path.suffix}")
+        return VoiceResult(path, name, used_voice, (time.perf_counter() - started) * 1000,
+                           "; ".join(errors) or None)
     raise RuntimeError("No voice engine worked. " + " | ".join(errors))
+
+
+def warm_up(phrases: list[str], language: str, s: Settings | None = None, voice: str | None = None) -> None:
+    """Pre-generate fixed phrases (greeting, apologies) so they play without delay."""
+    for phrase in phrases:
+        try:
+            speak(phrase, language, CACHE_DIR / "warmup", s, voice).path.unlink(missing_ok=True)
+        except RuntimeError:
+            return
